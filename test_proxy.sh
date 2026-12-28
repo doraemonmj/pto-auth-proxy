@@ -7,6 +7,7 @@
 #
 # Usage:
 #   pto-auth-proxy test
+set +x
 set -u
 
 PROXY_HOST=${PTO_AUTH_PROXY_LISTEN_HOST:-127.0.0.1}
@@ -51,42 +52,35 @@ else
   fi
 fi
 
-# ---- 3. Prompt for the Linux password (never echoed, never stored) -------
+# ---- 3. The CLI passes a verified proxy token over a private pipe. ----------
 header "Step 3: authenticate"
-info "Enter YOUR Linux password for user '$USER_NAME' (same as ssh)."
-info "It is not echoed and not saved anywhere by this script."
-read -r -s -p "Password: " USER_PASS
-echo
-if [ -z "$USER_PASS" ]; then
-  fail "empty password"
-  exit 1
+if [[ ${1:-} == --token ]]; then
+    IFS= read -r USER_PASS || exit 1
+    [[ "$USER_PASS" =~ ^pto_[A-Za-z0-9_-]{43}$ ]] || exit 1
+else
+    read -r -s -p "Your Linux password: " USER_PASS || exit 1
+    echo
+    [[ -n "$USER_PASS" ]] || exit 1
 fi
 
-# Helper: run curl through proxy, echo BOTH the HTTP code and stderr on one line
-_probe() {
-    # $1=user  $2=pass  $3=url  $4=maxtime
-    local out
-    out=$(curl --max-time "${4:-8}" -sS \
-        --socks5-hostname "${PROXY_HOST}:${PROXY_PORT}" \
-        --proxy-user "${1}:${2}" \
-        "$3" -o /dev/null \
-        -w 'HTTP=%{http_code}' 2>&1 || true)
-    printf '%s' "$out"
+# Never expose proxy credentials in curl's argv. Ignore curlrc and NO_PROXY.
+proxy_curl() {
+    local credential="${USER_NAME}:${USER_PASS}"
+    credential=${credential//\\/\\\\}
+    credential=${credential//\"/\\\"}
+    printf 'proxy-user = "%s"\n' "$credential" |
+        curl -q --config - --noproxy "" --socks5-hostname "${PROXY_HOST}:${PROXY_PORT}" "$@"
 }
 
-# 3b. Correct password → must succeed (test this FIRST so we don't trip faillock)
-info "Testing YOUR password against a whitelisted domain (github.com)…"
-RESULT_OK=$(_probe "$USER_NAME" "$USER_PASS" "https://github.com/" 10)
-CODE_OK=$(printf '%s' "$RESULT_OK" | grep -oE 'HTTP=[0-9]+' | tail -1 | cut -d= -f2)
-if [ -n "$CODE_OK" ] && [ "$CODE_OK" -gt 0 ] 2>/dev/null && [ "$CODE_OK" != "000" ]; then
-  pass "authenticated request went through (HTTP $CODE_OK)"
+CODE_OK=$(proxy_curl --max-time 10 -sS https://github.com/ -o /dev/null -w '%{http_code}') || {
+    fail "GitHub connection failed. Check the proxy and upstream network."
+    exit 1
+}
+if [[ "$CODE_OK" =~ ^[1-5][0-9][0-9]$ && "$CODE_OK" != 407 ]]; then
+    pass "authenticated request went through (HTTP $CODE_OK)"
 else
-  fail "auth with your real password did NOT work: $RESULT_OK"
-  info "  Possible causes:"
-  info "  - wrong password"
-  info "  - faillock lockout (from earlier failed attempts) — wait 60s and retry"
-  info "  - authd not running (run pto-auth-proxy join again)"
-  exit 1
+    fail "authenticated request failed"
+    exit 1
 fi
 
 info "Skipping the wrong-password check because it consumes faillock counters"
@@ -96,9 +90,7 @@ info "(deny=3 unlock_time=60)."
 header "Step 4: service whitelist positive tests"
 SERVICE_OK=1
 for dest in "api.github.com" "api.anthropic.com" "api.openai.com"; do
-  CODE=$(curl --max-time 10 -sS \
-      --socks5-hostname "${PROXY_HOST}:${PROXY_PORT}" \
-      --proxy-user "${USER_NAME}:${USER_PASS}" \
+  CODE=$(proxy_curl --max-time 10 -sS \
       "https://${dest}/" -o /dev/null \
       -w '%{http_code}' 2>&1 || true)
   if [ "$CODE" -gt 0 ] 2>/dev/null && [ "$CODE" -ne 407 ]; then
@@ -115,9 +107,7 @@ fi
 header "Step 5: GitHub content retrieval"
 _github_content() {
   local label=$1 url=$2 pattern=$3 body
-  body=$(curl --max-time 20 -fsSL \
-      --socks5-hostname "${PROXY_HOST}:${PROXY_PORT}" \
-      --proxy-user "${USER_NAME}:${USER_PASS}" \
+  body=$(proxy_curl --max-time 20 -fsSL \
       "$url" 2>&1) || {
     fail "$label FAILED: $body"
     return 1
@@ -144,20 +134,18 @@ fi
 
 # ---- 6. Whitelist negative test -----------------------------------------
 header "Step 6: non-whitelisted domain must be blocked"
-OUT=$(curl --max-time 5 -sS \
-    --socks5-hostname "${PROXY_HOST}:${PROXY_PORT}" \
-    --proxy-user "${USER_NAME}:${USER_PASS}" \
+OUT=$(proxy_curl --max-time 5 -sS \
     https://www.baidu.com/ -o /dev/null \
     -w '%{http_code}' 2>&1 || true)
-if printf '%s' "$OUT" | grep -qiE 'SOCKS5|not allowed|000'; then
+if printf '%s' "$OUT" | grep -qiE 'SOCKS5.*\(2\)|not allowed by ruleset'; then
   pass "www.baidu.com correctly denied (expected — not on whitelist)"
 else
-  fail "www.baidu.com was NOT denied — whitelist not enforced: $OUT"
+  fail "Expected a SOCKS5 policy denial, received: $OUT"
   exit 1
 fi
 
 # ---- 7. Completion -------------------------------------------------------
 header "Step 7: complete"
 pass "all proxy and GitHub content checks passed"
-info "Shell configuration is managed separately by 'pto-auth-proxy join'."
+info "Use pto-auth-proxy refresh to reload your personal proxy configuration."
 info "Do not print expanded proxy environment variables; they contain credentials."

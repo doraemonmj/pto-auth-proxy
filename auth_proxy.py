@@ -15,7 +15,6 @@ Dependencies: Python 3 stdlib + libpam.so.0 (present on any Linux with PAM).
 from __future__ import annotations
 import asyncio
 import fnmatch
-import grp
 import ipaddress
 import json
 import os
@@ -27,6 +26,9 @@ import sys
 import time
 from pathlib import Path
 from typing import Optional
+
+from status_proxy import group_member
+
 # NOTE: this proxy no longer imports the pam module directly. Cross-user PAM
 # verification is refused by unix_chkpwd on openEuler for unprivileged
 # callers, so we delegate password checks to a per-user authd daemon (see
@@ -134,8 +136,6 @@ DEFAULT_WHITELIST = [
 ALLOW_IPS_DEFAULT = {"127.0.0.1", "::1"}
 
 _whitelist: list[str] = []
-_group_members: set[str] = set()
-_group_mtime = 0.0
 
 
 # ============================================================
@@ -221,34 +221,10 @@ def pam_check(user: str, password: str) -> bool:
 # ============================================================
 # Group membership (proxyusers)
 # ============================================================
-def load_group() -> None:
-    """Refresh the cached member list of PROXY_GROUP if /etc/group changed."""
-    global _group_members, _group_mtime
-    try:
-        mtime = os.path.getmtime("/etc/group")
-    except OSError:
-        mtime = 0
-    if mtime == _group_mtime and _group_members:
-        return
-    try:
-        gr = grp.getgrnam(PROXY_GROUP)
-    except KeyError:
-        log(f"WARNING: group {PROXY_GROUP!r} does not exist")
-        _group_members, _group_mtime = set(), mtime
-        return
-    members = set(gr.gr_mem)
-    # Also include users whose PRIMARY group is proxyusers
-    for u in pwd.getpwall():
-        if u.pw_gid == gr.gr_gid:
-            members.add(u.pw_name)
-    _group_members = members
-    _group_mtime = mtime
-    log(f"loaded {len(members)} members of group {PROXY_GROUP!r}: {sorted(members)}")
-
-
-def in_group(user: str) -> bool:
-    load_group()
-    return user in _group_members
+async def in_group(user: str) -> bool:
+    # Primary groups and directory-service membership can change without
+    # touching /etc/group. Keep potentially blocking NSS lookups off the loop.
+    return await asyncio.to_thread(group_member, user, PROXY_GROUP)
 
 
 # ============================================================
@@ -448,7 +424,7 @@ async def handle(cr: asyncio.StreamReader, cw: asyncio.StreamWriter) -> None:
             "utf-8", errors="replace")
 
         # 2a. Must be a member of PROXY_GROUP
-        if not in_group(user):
+        if not await in_group(user):
             cw.write(b"\x01\x01")
             await cw.drain()
             verdict = "not_in_group"
@@ -677,7 +653,7 @@ async def handle_http(cr: asyncio.StreamReader, cw: asyncio.StreamWriter) -> Non
             return
 
         # Group check
-        if not in_group(user):
+        if not await in_group(user):
             verdict = "not_in_group"
             log(f"HTTP DENY-GROUP {peer_str} user={user!r}")
             await _reply("407 Proxy Authentication Required",
@@ -1197,14 +1173,12 @@ async def main() -> None:
     except KeyError:
         pass
     load_whitelist()
-    load_group()
 
     loop = asyncio.get_running_loop()
 
     def _on_hup():
-        log("SIGHUP: reloading whitelist and group")
+        log("SIGHUP: reloading whitelist")
         load_whitelist()
-        load_group()
 
     stop = asyncio.Event()
     loop.add_signal_handler(signal.SIGHUP, _on_hup)

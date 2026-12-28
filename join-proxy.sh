@@ -16,6 +16,7 @@
 #
 # Usage:  pto-auth-proxy join
 
+set +x
 set -u
 ME=$(id -un)
 UID_NUM=$(id -u)
@@ -203,6 +204,12 @@ AUTHD_CONFIG_HOME=$HOME/.config/pto-auth-proxy
 install -d -m 0700 "$AUTHD_CONFIG_HOME" || exit 1
 exec {CREDENTIAL_LOCK}>"$AUTHD_CONFIG_HOME/credentials.lock" || exit 1
 flock -x "$CREDENTIAL_LOCK" || exit 1
+if [[ ${PTO_AUTH_PROXY_REBIND:-} == 1 ]] &&
+   [[ -e "$DISABLED_FILE" || -e "$AUTHD_CONFIG_HOME/authd.stopped" ]]; then
+  unset PW
+  fail "Proxy access was disabled while waiting for confirmation. Refresh cancelled."
+  exit 1
+fi
 if ! bash "$SRC_DIR/configure-shell.sh" --check "$ME"; then
   fail "Cannot configure the proxy in the shell startup file"
   exit 1
@@ -210,7 +217,7 @@ fi
 # Pass only the socket and username via env. The password is fed over stdin so
 # neither the Linux password nor issued token appears in argv or environment.
 AUTH_RESULT=$(SOCK="$SOCK" USER_NAME="$ME" python3 -c '
-import socket, sys, os, json
+import socket, sys, os, json, struct
 from pathlib import Path
 from urllib.parse import unquote
 pw = sys.stdin.read().rstrip("\n")
@@ -220,6 +227,9 @@ def request(payload):
     s.settimeout(12)
     try:
         s.connect(os.environ["SOCK"])
+        peer = s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        if struct.unpack("iII", peer)[1] != os.getuid():
+            raise SystemExit("authd peer identity mismatch")
         s.sendall((json.dumps(payload) + "\n").encode())
         data = b""
         while b"\n" not in data and len(data) < 16384:
