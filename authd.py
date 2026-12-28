@@ -352,7 +352,8 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
 
         if op == "capabilities":
             reply = {"ok": True, "code": 0,
-                     "capabilities": ["token-v1", "leave-v1"]}
+                     "capabilities": ["token-v1", "leave-v1"],
+                     "settings": [_PROXY_OWNER, _SOCK_GROUP, PAM_SERVICE]}
         elif user != _MY_NAME:
             reply = {"ok": False, "code": -1,
                      "reason": f"authd for {_MY_NAME!r} refuses to verify {user!r}"}
@@ -381,6 +382,12 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
             else:
                 _disable_proxy_access()
                 reply = {"ok": True, "code": 0, "reason": "disabled"}
+        elif op == "authenticate" and req.get("current_only") and peer_uid == _UID:
+            # A refresh must not republish a token in its rotation grace period.
+            ok = (not _access_disabled() and _looks_like_proxy_token(credential)
+                  and _token_matches(credential, allow_previous=False))
+            reply = {"ok": ok, "code": 0 if ok else -6, "current_only": True}
+            via = "token"
         elif op != "authenticate":
             reply = {"ok": False, "code": -7,
                      "reason": f"unsupported operation: {op}"}

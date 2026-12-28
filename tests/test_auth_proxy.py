@@ -137,6 +137,19 @@ class RecentDownloadRankingTest(unittest.TestCase):
 
 
 class RelayLifecycleTest(unittest.IsolatedAsyncioTestCase):
+    async def test_existing_process_picks_up_membership_changes_on_new_connections(self):
+        with mock.patch("status_proxy.pwd.getpwnam", return_value=mock.Mock(pw_gid=42)), \
+             mock.patch("status_proxy.grp.getgrnam", side_effect=[
+                 mock.Mock(gr_gid=7, gr_mem=[]),
+                 mock.Mock(gr_gid=7, gr_mem=["alice"]),
+                 mock.Mock(gr_gid=42, gr_mem=[]),
+                 mock.Mock(gr_gid=7, gr_mem=[]),
+             ]):
+            self.assertFalse(await auth_proxy.in_group("alice"))
+            self.assertTrue(await auth_proxy.in_group("alice"))
+            self.assertTrue(await auth_proxy.in_group("alice"))
+            self.assertFalse(await auth_proxy.in_group("alice"))
+
     class Writer:
         def __init__(self):
             self.data = bytearray()

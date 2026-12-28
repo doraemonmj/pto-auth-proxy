@@ -75,6 +75,25 @@ class ProxyTokenTest(unittest.IsolatedAsyncioTestCase):
             await authd.handle(reader, writer)
         return json.loads(writer.write.call_args.args[0])
 
+    async def test_refresh_does_not_republish_a_previous_token_or_call_pam(self):
+        old = authd._issue_proxy_token()
+        current = authd._issue_proxy_token()
+        for candidate, expected in [(old, False), (current, True), ("legacy", False)]:
+            reader = mock.Mock()
+            reader.readline = mock.AsyncMock(return_value=json.dumps({
+                "op": "authenticate", "user": authd._MY_NAME,
+                "pass": candidate, "current_only": True,
+            }).encode())
+            writer = mock.Mock()
+            writer.drain = mock.AsyncMock()
+            peer = writer.get_extra_info.return_value
+            peer.family = socket.AF_UNIX
+            peer.getsockopt.return_value = struct.pack("iII", 1, authd._UID, 0)
+            with mock.patch.object(authd, "_pam_call_async") as pam:
+                await authd.handle(reader, writer)
+                pam.assert_not_called()
+            self.assertEqual(json.loads(writer.write.call_args.args[0])["ok"], expected)
+
     async def test_join_reuses_current_token_without_rewriting_digest(self):
         token = authd._issue_proxy_token()
         before = self.token_file.stat().st_ino

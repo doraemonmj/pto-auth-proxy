@@ -40,7 +40,8 @@ usage() {
   join                      交互式安装并启动当前用户 authd
   leave                     注销当前用户，撤销凭据并清理 shell 配置
   status                    一行检查组、authd、凭据、20809 和直连隔离
-  test                      交互式端到端测试（含 GitHub 内容读取）
+  refresh                   刷新本人认证、环境和托管应用，保留有效令牌
+  test                      端到端测试，个人配置故障时自动刷新并复测一次
 EOF
 }
 
@@ -202,10 +203,10 @@ case "$COMMAND" in
         load_config
         exec python3 "$COMPONENT_DIR/status_proxy.py"
         ;;
-    test)
+    test|refresh)
         (($# == 0)) || { usage; exit 2; }
         load_config
-        exec bash "$COMPONENT_DIR/test_proxy.sh"
+        exec python3 "$COMPONENT_DIR/refresh_proxy.py" "$COMMAND"
         ;;
     -h|--help|help) usage ;;
     *) usage; echo "未知 Auth Proxy 命令: $COMMAND" >&2; exit 2 ;;

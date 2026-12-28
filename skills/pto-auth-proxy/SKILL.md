@@ -61,6 +61,7 @@ scripts directly:
 pto-auth-proxy join
 pto-auth-proxy leave
 pto-auth-proxy status
+pto-auth-proxy refresh
 pto-auth-proxy test
 ```
 
@@ -98,8 +99,19 @@ inherit new environment variables. Do not kill or restart user tools from
 `join`. Use `pto-auth-proxy status` for normal diagnosis; `READY` accepts both
 `authd=token` and the rolling-upgrade `authd=legacy` state.
 
-`test` is an interactive end-to-end check and may require the user to enter a
-credential locally. Never enter, capture, or relay that credential for them.
+`refresh` repairs the caller's authd and shell integration using the current
+token. It never grants membership, clears logout or retries a stored Linux
+password. Only the caller can confirm interactive re-enrollment. Self-service
+authd recovery requires the administrator's one-time `--install-user-controls`
+policy for the exact caller-owned unit. Applying it is a separate operation.
+
+`test` can change user state. It reports local failures, refreshes and retries
+once. Healthy local authentication with a network or remote HTTP error does
+not warrant an authd restart. Use `status` for read-only checks. Both refresh
+paths can restart affected user app services in app.slice. Verify the new
+process settings and list unsupported clients without exposing proxy values.
+Never terminate a standalone tool to force a reload. Existing shells with
+the updated hook reload on their next prompt.
 
 ## GitHub acceptance boundary
 
@@ -110,10 +122,9 @@ Core GitHub access includes:
 - raw files from `raw.githubusercontent.com`;
 - HTTPS Git smart protocol and codeload/assets hosts.
 
-The repository's automated tests verify host policy. The interactive
-`pto-auth-proxy test` command performs real GitHub content retrieval using a
-password entered privately by the user in their own terminal. Never enter or
-capture that password on the user's behalf.
+The repository's automated tests verify host policy. The `pto-auth-proxy test`
+command retrieves GitHub content using a verified token passed to curl over a
+private pipe.
 
 Do not broaden the whitelist to GHCR, GitHub Pages, GitHub Codespaces, or other
 products unless the user explicitly requests that scope and an administrator
