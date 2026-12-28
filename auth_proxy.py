@@ -28,6 +28,14 @@ from pathlib import Path
 from typing import Optional
 
 from status_proxy import group_member
+from hot_reload import Handlers
+
+HOT_RELOAD_API = 1
+HOT_RELOAD_FIXED = (
+    "LISTEN_HOST", "LISTEN_PORT", "HTTP_LISTEN_PORT", "UPSTREAM_HOST", "UPSTREAM_PORT",
+    "PROXY_OWNER", "PROXY_GROUP", "PAM_SERVICE", "WHITELIST_FILE", "STATS_FILE",
+    "LOG_FILE", "ALERTS_FILE", "REPORTS_DIR",
+)
 
 # NOTE: this proxy no longer imports the pam module directly. Cross-user PAM
 # verification is refused by unix_chkpwd on openEuler for unprivileged
@@ -1175,10 +1183,11 @@ async def main() -> None:
     load_whitelist()
 
     loop = asyncio.get_running_loop()
+    handlers = Handlers(sys.modules[__name__])
 
     def _on_hup():
         log("SIGHUP: reloading whitelist")
-        load_whitelist()
+        handlers.reload_whitelist()
 
     stop = asyncio.Event()
     loop.add_signal_handler(signal.SIGHUP, _on_hup)
@@ -1187,8 +1196,8 @@ async def main() -> None:
     loop.add_signal_handler(signal.SIGINT,
                             lambda: (log("SIGINT: stopping"), stop.set()))
 
-    socks_server = await asyncio.start_server(handle, LISTEN_HOST, LISTEN_PORT)
-    http_server  = await asyncio.start_server(handle_http, LISTEN_HOST, HTTP_LISTEN_PORT)
+    socks_server = await asyncio.start_server(handlers.client, LISTEN_HOST, LISTEN_PORT)
+    http_server  = await asyncio.start_server(handlers.http, LISTEN_HOST, HTTP_LISTEN_PORT)
     for s in socks_server.sockets:
         log(f"SOCKS5 listening on {s.getsockname()}")
     for s in http_server.sockets:
@@ -1202,9 +1211,15 @@ async def main() -> None:
         serve2     = asyncio.create_task(http_server.serve_forever())
         anomaly    = asyncio.create_task(anomaly_scan_loop())
         report     = asyncio.create_task(daily_report_loop())
-        await stop.wait()
-        for t in (serve1, serve2, anomaly, report):
-            t.cancel()
+        tasks = [serve1, serve2, anomaly, report]
+        if os.environ.get("PTO_AUTH_PROXY_HOT_RELOAD") == "1":
+            tasks.append(asyncio.create_task(handlers.watch()))
+        try:
+            await stop.wait()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 if __name__ == "__main__":

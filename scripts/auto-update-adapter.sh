@@ -93,6 +93,12 @@ case "$MODE" in
                 --proxy-group "$PROXY_GROUP" \
                 --install-service \
                 --install-updater; then
+            # Opt-in is local. Publish only after installation and unit staging
+            # succeed. Older releases without a loader remain restart-only.
+            if [[ ${PTO_AUTH_PROXY_HOT_RELOAD:-0} == 1 && -f "$CHECKOUT/hot_reload.py" ]]; then
+                /usr/bin/python3 -IB "$PREFIX/auth-proxy/hot_reload.py" "$CHECKOUT" "$TARGET" || exit 1
+                printf 'published connection handlers %s for live validation\n' "${TARGET:0:12}"
+            fi
             restore_pending=0
             printf 'pto-auth-proxy update adapter applied %s\n' "${TARGET:0:12}"
             exit 0

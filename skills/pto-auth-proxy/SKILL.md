@@ -158,6 +158,12 @@ Before proposing a change:
 
 ## Deployment
 
+For a new deployment, fetch the latest canonical `pypto-tools/pto-auth-proxy`
+`main` and verify that exact commit with `bash tests/run.sh`. Recheck the
+upstream head before publishing. If code changed, repeat verification on
+the new head. Pin the tested revision in the separate rollout control commit.
+Scheduled updates must still honor that pin and the explicit rollback policy.
+
 The repository installer copies code into the standard `pypto-tools` layout.
 By default it does not install, enable, start, stop, or restart services.
 `--install-service` installs the shared proxy, per-user authd template, boot
@@ -190,6 +196,17 @@ daemon-reload, but does not enable, start, or restart them; an apply failure
 restores both application files and units. Only `activation=next-restart` is accepted. Never change this
 to remote forced restart behavior: uninterrupted authenticated proxy access
 takes priority.
+
+Local administrators may opt in to compatible handler updates with
+`PTO_AUTH_PROXY_HOT_RELOAD=1` in `auth-proxy.env`. The shared proxy and
+system-managed authd instances pick this setting up on a normal start. After a
+verified apply, the adapter atomically publishes a local `hot-release` marker.
+Look for `hot reload active` and the revision in each service log. A rejected
+candidate leaves the previous handlers serving connections. Existing tunnels,
+client processes, listeners and startup settings survive the switch. Keep
+the full-release pending marker until normal startup. The home watchdog does
+not load live updates. For incompatible handler changes bump `HOT_RELOAD_API`
+and plan a maintenance window. Keep module initialization free of side effects.
 
 Keep updater installations compatible with `ProtectSystem=strict`. If the
 global command symlink already points to the deployed application, the

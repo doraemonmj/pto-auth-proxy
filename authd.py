@@ -36,6 +36,12 @@ import time
 
 import pam as _pam_mod
 
+HOT_RELOAD_API = 1
+HOT_RELOAD_FIXED = (
+    "_PROXY_OWNER", "_SOCK_GROUP", "_UID", "_MY_NAME", "_SOCK", "_ALLOWED_UIDS",
+    "_TOKEN_HASH_FILE", "_DISABLED_FILE", "PAM_SERVICE", "PAM_WORKERS",
+)
+
 PAM_SERVICE = os.environ.get("PTO_AUTH_PROXY_PAM_SERVICE", "sshd")
 
 # --- performance knobs ----------------------------------------------------
@@ -423,7 +429,14 @@ async def main() -> None:
     except FileNotFoundError:
         pass
 
-    server = await asyncio.start_unix_server(handle, path=_SOCK)
+    # The compatibility watchdog only copies authd.py into the user's home.
+    # Only the installed system instance follows verified deployments.
+    handlers = None
+    if (os.environ.get("PTO_AUTH_PROXY_HOT_RELOAD") == "1"
+            and os.path.basename(__file__) == "authd.py"):
+        from hot_reload import Handlers
+        handlers = Handlers(sys.modules[__name__])
+    server = await asyncio.start_unix_server(handlers.client if handlers else handle, path=_SOCK)
 
     # Make socket group-readable by proxyusers so the proxy (running as
     # pypto) can connect. We still verify SO_PEERCRED in handle() to ensure
@@ -450,9 +463,13 @@ async def main() -> None:
     loop.add_signal_handler(signal.SIGTERM, stop.set)
     loop.add_signal_handler(signal.SIGINT,  stop.set)
     async with server:
+        watcher = asyncio.create_task(handlers.watch()) if handlers else None
         try:
             await stop.wait()
         finally:
+            if watcher is not None:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
             log("stopping")
 
 

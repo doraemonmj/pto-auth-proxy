@@ -316,7 +316,9 @@ commit 重复使用会被拒绝；回退到旧 commit 还必须显式设置
 
 推荐发布顺序：
 
-1. 将完整代码、安装器和测试合入 `main`，记录该代码提交的完整 commit ID。
+1. 将完整代码、安装器和测试合入 `main`。每次准备部署时，重新抓取
+   `pypto-tools/pto-auth-proxy` 主仓的最新 `main`，记录完整提交 ID，
+   在该版本运行 `bash tests/run.sh`。发布前复核主线，若代码有更新则重新选取和验证。
 2. 确认目标提交包含可在 updater 沙箱中运行的幂等安装逻辑；全局入口已经指向正确
    位置时不得重复改写 `/usr/local/bin`。
 3. 再提交一个只修改 `update/rollout.json` 的控制提交，把 `target` 指向第一步并递增
@@ -334,14 +336,32 @@ SOCKS 上游完成，不复制用户 token。新生成的 `config/auto-update.en
 出口配置段替换为目标版本 `config/auto-update.env.in` 的动态读取段，并替换安装路径占位符；
 保留其他本地更新策略。更新器只接受目标分支历史中的完整 commit，先以
 非 root 代理账号运行候选仓库测试，成功后才安装。它保留本地配置、白名单、状态和
-日志，也不会运行 `systemctl restart`：
-新版本标记为 `pending-activation`，在管理员下次计划重启或服务器开机时自然激活。
-因此主仓不能远程强制中断正在使用 Codex 的连接。
+日志，也不会运行 `systemctl restart`。完整版本标记为 `pending-activation`，在管理员
+下次计划重启或服务器开机时激活。管理员也可以在本机开启下述热更新。
 
 自动更新意味着主仓代码最终会在服务器上运行，应严格保护仓库写权限、主分支合入权限
 和管理员账号。自动更新会同步应用文件和全部 systemd unit，并执行 daemon-reload，
 但不会 enable、start 或 restart 服务；已运行进程保持不变，新 unit 在下次启动时生效。
 安装失败时，适配器同时恢复此前的应用目录和 unit，避免新旧版本混用。
+
+### 不中断现有连接的热更新
+
+管理员在本机 `config/auth-proxy.env` 中设置 `PTO_AUTH_PROXY_HOT_RELOAD=1`。
+默认关闭。首次启用需让主代理和系统托管的个人 authd 在正常启动时加载支持热更新的版本。
+旧进程可以继续使用到下次维护窗口。用户无需执行额外命令，更新器不会调用个人
+`refresh`、重启 Codex 或轮换令牌。
+
+之后每次自动更新通过测试并成功安装，适配器都会核对安装文件和候选提交，再原子发布
+`app/auth-proxy/hot-release`。运行中的服务每 5 秒检查一次本地标记，分别核验目录与
+文件归属、内容摘要、接口和启动参数。两个代理入口共用一次切换，个人 authd 独立切换。
+已接入的 HTTP CONNECT、SOCKS5 和认证请求由原代码处理到结束，后续连接使用新代码。
+端口和认证套接字一直保持监听。手工复制文件或单独安装不会触发切换。
+
+查看对应服务日志中的 `hot reload active` 和提交前缀可确认切换。
+如果看到 `hot reload rejected`，该进程继续使用上次成功的版本。检查安装目录是否全程由
+root 持有、组和其他账号是否没有写权限，再按正常发布流程发布修复或显式回退。
+热更新只替换连接处理逻辑。端口、上游、运行账号、守卫、后台调度、加载器和 unit
+等启动配置仍在下次正常启动时生效。仓库清单仍使用 `activation=next-restart`。
 
 仓库拉取、清单校验、commit去重、分支祖先检查、锁和版本标记均位于独立的
 `modules/repo_auto_update/`。该目录不引用 auth-proxy 名称，可以整体复制给其他工具。
@@ -374,6 +394,7 @@ update/rollout.json                # 主仓发布控制清单
 scripts/auto-update-adapter.sh     # auth-proxy验证/安装适配器
 refresh_proxy.py                   # 本人认证刷新及单次复测
 proxy_apps.py                      # 当前用户应用环境检查和重启
+hot_reload.py                      # 发布校验和新连接处理逻辑切换
 test_proxy.sh                      # 端到端连接及内容检查
 config/whitelist.txt               # 初始白名单
 ```

@@ -20,6 +20,7 @@ done
 PYTHONDONTWRITEBYTECODE=1 python3 - "$PROJECT_DIR/auth_proxy.py" \
     "$PROJECT_DIR/authd.py" "$PROJECT_DIR/status_proxy.py" \
     "$PROJECT_DIR/refresh_proxy.py" "$PROJECT_DIR/proxy_apps.py" \
+    "$PROJECT_DIR/hot_reload.py" \
     "$PROJECT_DIR/modules/repo_auto_update/manifest.py" <<'PY'
 from pathlib import Path
 import sys

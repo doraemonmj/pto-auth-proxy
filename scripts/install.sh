@@ -117,6 +117,8 @@ install -d -m 0750 -o "$PROXY_USER" -g "$PROXY_GROUP" \
 
 install_atomic "$PROJECT_DIR/bin/pto-auth-proxy" \
     "$PREFIX/bin/pto-auth-proxy" 0755
+install_atomic "$PROJECT_DIR/hot_reload.py" \
+    "$PREFIX/auth-proxy/hot_reload.py" 0644
 install_atomic "$PROJECT_DIR/auth_proxy.py" \
     "$PREFIX/auth-proxy/auth_proxy.py" 0755
 install_atomic "$PROJECT_DIR/authd.py" \
